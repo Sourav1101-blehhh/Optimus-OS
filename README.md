@@ -210,6 +210,12 @@ ruff check .    # lint
 ```
 GitHub Actions runs both on every push and pull request.
 
+To measure performance on your own PC (router speed, plugin times, Ollama
+response time and tokens/s, wake-word and speech speed):
+```bash
+python scripts/benchmark.py          # add --mic to test the wake word with your voice
+```
+
 ---
 
 ## 🧰 Tech stack

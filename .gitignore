@@ -49,3 +49,4 @@ error.txt
 crash_log.txt
 debug_out.txt
 %TEMP%/
+benchmark_results.json

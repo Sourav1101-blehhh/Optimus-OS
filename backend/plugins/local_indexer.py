@@ -22,7 +22,8 @@ def _get_local_docs_col():
     return None
 
 async def execute(args: dict = None) -> str:
-    action = args.get("action", "search")
+    args = args or {}
+    action = str(args.get("action", "search")).lower()
     
     if action == "search":
         query = args.get("query")
@@ -56,6 +57,10 @@ async def execute(args: dict = None) -> str:
         path = args.get("path")
         if not path or not os.path.exists(path):
             return f"Error: Path '{path}' does not exist."
+        # Indexing can read any folder on the PC and copies its text into the
+        # memory store, so it needs the user's OK first.
+        if not bool(args.get("_approved", False)):
+            return f"__APPROVAL_REQUIRED__:Index the documents in '{os.path.abspath(path)}'"
             
         col = _get_local_docs_col()
         if not col:

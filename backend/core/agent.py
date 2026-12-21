@@ -666,8 +666,8 @@ If you do not need to use a tool, just respond with normal text. Keep responses 
                 try:
                     item["images"] = [msg["image_data"].split(",")[-1]]
                     has_images = True
-                except Exception:
-                    pass
+                except (AttributeError, TypeError) as exc:
+                    logger.warning(f"Could not attach image to Ollama request: {exc}")
             messages.append(item)
 
         if model_override:
@@ -1004,17 +1004,18 @@ If you do not need to use a tool, just respond with normal text. Keep responses 
                         for block in json_blocks:
                             try:
                                 data = json.loads(block)
-                                if "tool" in data:
+                                if isinstance(data, dict) and "tool" in data:
                                     tool_calls.append(data)
-                            except:
-                                pass
+                            except json.JSONDecodeError:
+                                logger.debug("Skipping a JSON block that isn't valid JSON.")
                     if not tool_calls:
                         try:
                             json_str = fixed_response.split("```json")[1].split("```")[0].strip()
                             tool_call  = json.loads(json_str)
-                            if "tool" in tool_call:
+                            if isinstance(tool_call, dict) and "tool" in tool_call:
                                 tool_calls.append(tool_call)
-                        except: pass
+                        except (IndexError, json.JSONDecodeError):
+                            pass
 
                     await self._append_history("model", fixed_response)
                     

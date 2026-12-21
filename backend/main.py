@@ -501,8 +501,8 @@ async def websocket_endpoint(websocket: WebSocket, token: str = Query(None)) -> 
                     json={"model": os.getenv("OLLAMA_TEXT_MODEL", "qwen2.5-coder:7b"), "prompt": "", "keep_alive": "10m"},
                     timeout=5.0
                 )
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug(f"Ollama warm-up skipped: {exc}")
     asyncio.create_task(preload_ollama())
 
     message_timestamps = []

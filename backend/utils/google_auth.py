@@ -4,15 +4,20 @@ google_auth.py — Google Workspace OAuth2 Flow handler
 Reads personal developer console parameter blocks (credentials.json)
 and safely caches access tokens to data/token.json.
 """
+import logging
 import os
-import json
 from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import InstalledAppFlow
 from google.auth.transport.requests import Request
 
-# Scopes required for Gmail and Calendar
+logger = logging.getLogger("GoogleAuth")
+
+# Only what the plugins use: read mail, send mail, manage calendar events.
+# (If you authorised an older version with gmail.modify, delete
+# data/token.json once so Google asks again with these scopes.)
 SCOPES = [
-    'https://www.googleapis.com/auth/gmail.modify',
+    'https://www.googleapis.com/auth/gmail.readonly',
+    'https://www.googleapis.com/auth/gmail.send',
     'https://www.googleapis.com/auth/calendar.events'
 ]
 
@@ -41,7 +46,7 @@ def get_google_credentials() -> Credentials:
             try:
                 creds.refresh(Request())
             except Exception as e:
-                print(f"Error refreshing token: {e}")
+                logger.warning(f"Could not refresh the Google token, signing in again: {e}")
                 creds = None
                 
         if not creds:

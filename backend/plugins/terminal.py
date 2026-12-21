@@ -6,13 +6,12 @@ Fully native async plugin: `execute` is a coroutine function.
 from __future__ import annotations
 
 import asyncio
-import shlex
 import sys
 from typing import Any
 
 PLUGIN_METADATA: dict[str, Any] = {
     "name":        "terminal",
-    "description": "Executes shell commands on the local OS via a non-blocking async subprocess.",
+    "description": "Executes shell commands on the local OS (PowerShell on Windows, bash elsewhere) via a non-blocking async subprocess.",
     "keywords":    ["run", "execute", "command", "shell", "terminal", "cmd", "powershell"],
 }
 
@@ -23,21 +22,28 @@ async def _run_command_async(command: str) -> str:
     if not command:
         return "Error: Empty command."
 
+    if sys.platform == "win32":
+        # PowerShell supports builtins like echo and $env variables
+        argv = ["powershell", "-NoProfile", "-NonInteractive", "-Command", command]
+    else:
+        argv = ["bash", "-lc", command]
+
+    proc = None
     try:
-        # Run using powershell to support builtins like echo and $env variables
-        from backend.core.security import hardware_lock
-        async with hardware_lock:
-            proc = await asyncio.create_subprocess_exec(
-                "powershell", "-NoProfile", "-NonInteractive", "-Command", command,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            stdout, stderr = await asyncio.wait_for(
-                proc.communicate(), timeout=_TIMEOUT_SECONDS
-            )
+        # No hardware_lock here: shell commands don't touch the mouse or
+        # keyboard, so they shouldn't block desktop automation for 15 s.
+        proc = await asyncio.create_subprocess_exec(
+            *argv,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout, stderr = await asyncio.wait_for(
+            proc.communicate(), timeout=_TIMEOUT_SECONDS
+        )
     except asyncio.TimeoutError:
         try:
-            proc.kill()
+            if proc:
+                proc.kill()
         except ProcessLookupError:
             pass
         return f"Error: Command timed out after {_TIMEOUT_SECONDS}s."

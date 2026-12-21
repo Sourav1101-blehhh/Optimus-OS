@@ -82,6 +82,13 @@ async def text_processor(text_stream: AsyncGenerator[str, None]) -> AsyncGenerat
     if buffer.strip():
         yield buffer.strip()
 
+def _as_pcm_bytes(chunk) -> bytes:
+    """kokoro-onnx yields (samples, sample_rate) tuples; older code expected arrays."""
+    if isinstance(chunk, tuple):
+        chunk = chunk[0]
+    return np.asarray(chunk, dtype=np.float32).tobytes()
+
+
 async def stream_neural_tts(text_stream: AsyncGenerator[str, None]) -> AsyncGenerator[bytes, None]:
     """
     Streams near-human phonemes chunk-by-chunk under 50ms latency.
@@ -97,30 +104,26 @@ async def stream_neural_tts(text_stream: AsyncGenerator[str, None]) -> AsyncGene
             try:
                 # kokoro_model.create_stream yields chunks as numpy arrays
                 stream = kokoro_model.create_stream(sentence, voice="af_heart")
-                # Handle both async and sync generator from kokoro
                 if hasattr(stream, '__aiter__'):
                     async for chunk in stream:
-                        yield chunk.tobytes()
+                        yield _as_pcm_bytes(chunk)
                 else:
-                    for chunk in stream:
-                        yield chunk.tobytes()
-                        await asyncio.sleep(0.001)
+                    # A sync generator does the heavy synthesis inside next(),
+                    # so pull each chunk in a worker thread to keep the server
+                    # responsive while it speaks.
+                    iterator = iter(stream)
+                    while True:
+                        chunk = await asyncio.to_thread(next, iterator, None)
+                        if chunk is None:
+                            break
+                        yield _as_pcm_bytes(chunk)
                 continue
             except Exception as e:
                 logger.error(f"Kokoro stream failed: {e}")
                 # Fallthrough to fallback
         
-        # Fallback simulation
-        sample_rate = 24000
-        duration_ms = 100
-        samples_per_chunk = int(sample_rate * (duration_ms / 1000.0))
-        
-        await asyncio.sleep(0.05)
-        
-        for _ in range(5):
-            chunk = np.zeros(samples_per_chunk, dtype=np.float32)
-            yield chunk.tobytes()
-            await asyncio.sleep(0.1)
+        # No TTS engine: send no audio. (This used to send half a second of
+        # silence per sentence, which only added delay.)
 
 # --- Wake-Word Subsystem ---
 class WakeWordDaemon:

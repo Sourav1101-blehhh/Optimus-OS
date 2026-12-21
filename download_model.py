@@ -1,19 +1,38 @@
-import urllib.request
-import zipfile
+"""
+download_model.py — Fetch the offline Vosk speech model used for the
+"Hey Optimus" wake word into ./model (about 40 MB download).
+
+    python download_model.py
+"""
 import os
 import shutil
+import tempfile
+import urllib.request
+import zipfile
 
-print('Downloading...')
-urllib.request.urlretrieve('https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip', 'vosk.zip')
+MODEL_NAME = "vosk-model-small-en-us-0.15"
+MODEL_URL = f"https://alphacephei.com/vosk/models/{MODEL_NAME}.zip"
+ROOT = os.path.dirname(os.path.abspath(__file__))
+TARGET = os.path.join(ROOT, "model")
 
-print('Extracting...')
-with zipfile.ZipFile('vosk.zip', 'r') as zip_ref:
-    zip_ref.extractall('model_temp')
 
-print('Moving...')
-shutil.copytree('model_temp/vosk-model-small-en-us-0.15', 'model', dirs_exist_ok=True)
+def main() -> None:
+    if os.path.exists(os.path.join(TARGET, "am", "final.mdl")):
+        print(f"Vosk model already present in {TARGET}")
+        return
 
-print('Cleaning up...')
-shutil.rmtree('model_temp')
-os.remove('vosk.zip')
-print('Done!')
+    with tempfile.TemporaryDirectory() as tmp:
+        zip_path = os.path.join(tmp, "vosk.zip")
+        print(f"Downloading {MODEL_URL} ...")
+        urllib.request.urlretrieve(MODEL_URL, zip_path)
+
+        print("Extracting...")
+        with zipfile.ZipFile(zip_path) as zf:
+            zf.extractall(tmp)
+
+        shutil.copytree(os.path.join(tmp, MODEL_NAME), TARGET, dirs_exist_ok=True)
+    print(f"Done. Model saved to {TARGET}")
+
+
+if __name__ == "__main__":
+    main()

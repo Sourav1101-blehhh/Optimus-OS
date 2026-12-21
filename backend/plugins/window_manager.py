@@ -1,6 +1,4 @@
 import ctypes
-import asyncio
-import re
 
 PLUGIN_METADATA = {
     "name": "window_manager",
@@ -43,7 +41,7 @@ async def execute(args: dict = None) -> str:
             user32.EnumWindows(WNDENUMPROC(enum_cb), 0)
             
             if windows:
-                return f"Currently open windows:\n" + "\n".join(windows)
+                return "Currently open windows:\n" + "\n".join(windows)
             else:
                 return "No visible windows found."
         except Exception as e:

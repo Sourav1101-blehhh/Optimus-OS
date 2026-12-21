@@ -168,23 +168,26 @@ function initOptimus(token) {
         
         if (overlay && box) {
             // Draw box
-            box.style.left = data.x + 'px';
-            box.style.top = data.y + 'px';
+            // x/y are the element's centre in screen pixels
+            box.style.left = (data.x - data.w / 2) + 'px';
+            box.style.top = (data.y - data.h / 2) + 'px';
             box.style.width = data.w + 'px';
             box.style.height = data.h + 'px';
             
             // Show overlay
             overlay.classList.remove('hidden');
             
-            // Handlers
+            // The Allow/Deny buttons answer the same approval request as the
+            // approval dialog. The backend only accepts THINK frames, so the
+            // old APPROVE/DENY frames were silently ignored.
             document.getElementById('vision-allow-btn').onclick = () => {
                 overlay.classList.add('hidden');
-                network.ws.send(JSON.stringify({ command: 'APPROVE', token: `VISION_${data.x}_${data.y}` }));
+                if (window._activeApproval) window._activeApproval.approve();
             };
-            
+
             document.getElementById('vision-deny-btn').onclick = () => {
                 overlay.classList.add('hidden');
-                network.ws.send(JSON.stringify({ command: 'DENY', token: `VISION_${data.x}_${data.y}` }));
+                if (window._activeApproval) window._activeApproval.deny();
             };
         }
     });
@@ -204,16 +207,32 @@ function initOptimus(token) {
         const data = e.detail;
         const displayCommand = data.command;
         const payloadStr = data.payload || data.command;
-        
-        ui.showApprovalDialog(displayCommand, 
-            () => { // On Approve
-                ui.appendChat(`> User approved execution: ${displayCommand}`, 'user');
-                network.sendThought(payloadStr, "LOCAL", null, true);
-            },
-            () => { // On Deny
-                ui.appendChat("> User denied execution.", 'user');
-            }
-        );
+        let answered = false;
+
+        const hideVision = () => {
+            const visionOverlay = document.getElementById('vision-overlay');
+            if (visionOverlay) visionOverlay.classList.add('hidden');
+        };
+        const approve = () => {
+            if (answered) return;
+            answered = true;
+            dialog.close();
+            hideVision();
+            window._activeApproval = null;
+            ui.appendChat(`> User approved execution: ${displayCommand}`, 'user');
+            network.sendThought(payloadStr, "LOCAL", null, true);
+        };
+        const deny = () => {
+            if (answered) return;
+            answered = true;
+            dialog.close();
+            hideVision();
+            window._activeApproval = null;
+            ui.appendChat("> User denied execution.", 'user');
+        };
+
+        const dialog = ui.showApprovalDialog(displayCommand, approve, deny);
+        window._activeApproval = { approve, deny };
     });
 
     network.addEventListener('tool_depth_exceeded', (e) => {

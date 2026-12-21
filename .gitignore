@@ -27,3 +27,25 @@ chroma_db/
 .Trashes
 ehthumbs.db
 Thumbs.db
+
+# Secrets and per-user data (never commit these)
+credentials.json
+data/token.json
+remote_access.txt
+schedule.json
+data/schedule.json
+scratch/
+workspace/
+
+# Downloaded models (fetch with download_model.py)
+model/
+
+# Debug output and screenshots
+*.png.tmp
+/screenshot*.png
+/last_screenshot.png
+output.txt
+error.txt
+crash_log.txt
+debug_out.txt
+%TEMP%/

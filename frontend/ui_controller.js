@@ -333,14 +333,18 @@ export class UIController {
         overlay.appendChild(box);
         document.body.appendChild(overlay);
 
+        const close = () => {
+            if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
+        };
         box.querySelector('.btn-approve').onclick = () => {
-            document.body.removeChild(overlay);
+            close();
             onApprove();
         };
         box.querySelector('.btn-deny').onclick = () => {
-            document.body.removeChild(overlay);
+            close();
             onDeny();
         };
+        return { close };
     }
 
     showToast(message, type = "info") {

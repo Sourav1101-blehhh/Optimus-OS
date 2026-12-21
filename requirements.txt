@@ -1,21 +1,43 @@
-fastapi
-uvicorn[standard]
-psutil
-websockets
-google-genai
-python-dotenv
-pyautogui
-requests
-Pillow
-anthropic
-openai
-httpx
-duckduckgo-search
-uvloop; sys_platform != 'win32'
+# Core server
+fastapi>=0.110
+uvicorn[standard]>=0.29
+websockets>=12.0
+pydantic>=2.0.0
+python-dotenv>=1.0
+httpx>=0.27
+aiohttp>=3.9
+requests>=2.31
+apscheduler>=3.10,<4
+psutil>=5.9
+numpy>=1.24.0
+
+# AI engines and memory
+google-genai>=1.0
+openai>=1.30
+anthropic>=0.30
 chromadb>=0.4.0
+
+# Voice
 vosk>=0.3.45
 sounddevice>=0.4.6
-numpy>=1.24.0
-pydantic>=2.0.0
-aiohttp
-apscheduler
+
+# Desktop control, tray and screen
+Pillow>=10.0
+pyautogui>=0.9.54
+pystray>=0.19
+mss>=9.0
+plyer>=2.1
+
+# Plugins
+duckduckgo-search>=6.0
+playwright>=1.40          # then run: playwright install chromium
+pymupdf>=1.23             # PDF indexing (imported as fitz)
+docx2txt>=0.8
+pytesseract>=0.3.10       # also needs the Tesseract program installed
+google-api-python-client>=2.100
+google-auth>=2.23
+google-auth-oauthlib>=1.1
+
+# Faster event loop
+uvloop>=0.19; sys_platform != 'win32'
+winloop>=0.1; sys_platform == 'win32'

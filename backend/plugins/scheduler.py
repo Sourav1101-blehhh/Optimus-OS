@@ -8,7 +8,8 @@ PLUGIN_METADATA = {
     "keywords": ["schedule", "calendar", "event", "meeting", "appointment", "remind", "today", "tomorrow", "agenda"]
 }
 
-DB_FILE = os.path.join(os.path.dirname(__file__), "..", "..", "schedule.json")
+# Local agenda (not the background job scheduler in core/scheduler.py).
+DB_FILE = os.path.join(os.path.dirname(__file__), "..", "..", "data", "schedule.json")
 
 async def load_schedule():
     import asyncio
@@ -19,12 +20,13 @@ async def load_schedule():
             with open(DB_FILE, 'r') as f:
                 return json.load(f)
         return await asyncio.to_thread(_read)
-    except:
+    except (OSError, json.JSONDecodeError):
         return []
 
 async def save_schedule(data):
     import asyncio
     def _write():
+        os.makedirs(os.path.dirname(DB_FILE), exist_ok=True)
         with open(DB_FILE, 'w') as f:
             json.dump(data, f, indent=4)
     await asyncio.to_thread(_write)

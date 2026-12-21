@@ -1,4 +1,3 @@
-import subprocess
 import asyncio
 import pyautogui
 
@@ -27,7 +26,7 @@ async def execute(args: dict = None) -> str:
     if not args or "app_name" not in args:
         return "Error: App name ('app_name') argument is required. Operations list ('operations') is optional."
 
-    approved = bool(args.get("_approved", args.get("approved", False)))
+    approved = bool(args.get("_approved", False))
     if not approved:
         return f"__APPROVAL_REQUIRED__:desktop_automation:{args}"
 

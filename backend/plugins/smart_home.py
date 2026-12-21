@@ -30,8 +30,12 @@ async def execute(args: dict = None) -> str:
     if not args or "action" not in args or "entity_id" not in args:
         return "Error: Both 'action' (e.g., turn_on, turn_off) and 'entity_id' (e.g., light.living_room) must be provided."
 
-    action = args["action"].lower().replace(" ", "_")
-    entity_id = args["entity_id"].lower()
+    action = str(args["action"]).lower().replace(" ", "_")
+    entity_id = str(args["entity_id"]).lower()
+
+    # Physical devices (locks, heaters, garage doors) need an explicit OK.
+    if not bool(args.get("_approved", False)):
+        return f"__APPROVAL_REQUIRED__:Home Assistant: {action} {entity_id}"
 
     hass_url = os.getenv("HASS_URL")
     hass_token = os.getenv("HASS_LONG_LIVED_ACCESS_TOKEN")
@@ -64,7 +68,7 @@ async def execute(args: dict = None) -> str:
     
     # Merge any extra parameters (like brightness, temperature)
     for k, v in args.items():
-        if k not in ["action", "entity_id", "command", "query", "approved"]:
+        if k not in ("action", "entity_id", "command", "query", "approved") and not k.startswith("_"):
             payload[k] = v
 
     try:

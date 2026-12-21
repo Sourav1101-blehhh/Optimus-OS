@@ -22,10 +22,21 @@ class ProactiveScheduler:
         os.makedirs(os.path.dirname(self.jobs_file), exist_ok=True)
         self._init_jobs_file()
         self._broadcast_fn = None
+        self._listeners_fn = None
+        # Jobs added in code (not from cron_jobs.json) that sync must keep.
+        self._protected_ids = {"proactive_email_check"}
 
-    def register_broadcast_fn(self, fn):
+    def register_broadcast_fn(self, fn, listeners_fn=None):
         """Called once from main.py after all modules are loaded."""
         self._broadcast_fn = fn
+        self._listeners_fn = listeners_fn
+
+    def has_listeners(self) -> bool:
+        return bool(self._listeners_fn and self._listeners_fn())
+
+    async def broadcast(self, payload: dict) -> None:
+        if self._broadcast_fn:
+            await self._broadcast_fn(payload)
 
     def _init_jobs_file(self):
         if not os.path.exists(self.jobs_file):
@@ -54,9 +65,12 @@ class ProactiveScheduler:
         import backend.core.plugin_manager
         plugin_manager = backend.core.plugin_manager.plugin_manager
         
-        # In a real environment, we would pass specific args. Here we pass a generic check intent.
         try:
-            result = await plugin_manager.execute_async(action, {"command": "Proactive automated check", "query": "", "_approved": True})
+            # Scheduled jobs are never pre-approved: anything that needs the
+            # user's OK just reports back that it is waiting for approval.
+            result = await plugin_manager.execute_async(
+                action, {"command": "Proactive automated check", "query": "", "proactive": True}
+            )
             
             # If the result suggests a critical state (e.g. CPU > 90%), we push an unprompted alert.
             if isinstance(result, str) and result.startswith("__PROACTIVE_ALERT__:"):
@@ -65,8 +79,7 @@ class ProactiveScheduler:
                     "type": "chat",
                     "data": f"[PROACTIVE ALERT] Routine '{job_def.get('id')}' executed.\n\n{alert_message}"
                 }
-                if self._broadcast_fn:
-                    await self._broadcast_fn(payload)
+                await self.broadcast(payload)
                 
         except Exception as e:
             logger.error(f"Proactive job '{job_def.get('id')}' failed: {e}")
@@ -104,7 +117,7 @@ class ProactiveScheduler:
 
             # Remove jobs that are no longer active
             for job_obj in list(self.scheduler.get_jobs()):
-                if job_obj.id not in active_ids:
+                if job_obj.id not in active_ids and job_obj.id not in self._protected_ids:
                     self.scheduler.remove_job(job_obj.id)
                     
             logger.info(f"Proactive Scheduler synchronized {len(self.scheduler.get_jobs())} active routines.")

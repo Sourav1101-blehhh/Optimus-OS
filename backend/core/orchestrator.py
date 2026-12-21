@@ -1,77 +1,74 @@
-import json
+"""
+orchestrator.py — Routes a message to a specialised agent flow.
+
+CODE      → a coder pass followed by a QA review pass
+RESEARCH  → a structured research report
+GENERAL   → the normal tool-using agent loop
+"""
 import logging
-import asyncio
+from typing import AsyncIterator, Optional
+
 from backend.core.agent import OptimusAgent
+from backend.core.routing import classify_task
 
 logger = logging.getLogger("OptimusOrchestrator")
+
 
 class AgentOrchestrator:
     def __init__(self, base_agent: OptimusAgent):
         self.base_agent = base_agent
 
+    async def _internal_stream(self, prompt: str, engine: str) -> AsyncIterator[str]:
+        # Keyword arguments matter here: the second positional parameter of
+        # process_message_stream is image_data, not engine.
+        async for token in self.base_agent.process_message_stream(prompt, engine=engine, internal=True):
+            yield token
+
     async def _llm_generate(self, prompt: str, engine: str) -> str:
-        tokens = []
-        async for token in self.base_agent.process_message_stream(prompt, engine, internal=True):
-            tokens.append(token)
-        return "".join(tokens)
+        return "".join([t async for t in self._internal_stream(prompt, engine)])
 
-    async def route_task_stream(self, user_msg: str, engine: str, image_data: str = None, approved: bool = False):
-        """State machine for specialized agent delegation."""
-        
-        # 1. Zero-latency keyword heuristic
-        msg_lower = user_msg.lower()
-        code_keywords = [
-            "code", "python", "script", "debug", "compile", "javascript", "react", 
-            "html", "css", "java", "c++", "c#", "rust", "golang", "sql", "git", "bash", 
-            "powershell", "error", "exception", "refactor", "algorithm", "bug"
-        ]
-        research_keywords = [
-            "research", "investigate", "report", "summarize", "analyze", "explain", "how does", "what is", "compare"
-        ]
-        
-        if any(kw in msg_lower for kw in code_keywords):
-            task_type = "CODE"
-        elif any(kw in msg_lower for kw in research_keywords):
-            task_type = "RESEARCH"
-        else:
-            task_type = "GENERAL"
-
+    async def route_task_stream(
+        self,
+        user_msg: str,
+        engine: str,
+        image_data: Optional[str] = None,
+        approved: bool = False,
+    ) -> AsyncIterator[str]:
+        # Images always go through the general loop, which knows how to send them.
+        task_type = "GENERAL" if image_data else classify_task(user_msg)
         logger.info(f"Orchestrator routed task to: {task_type} Agent")
 
-        # 2. Concurrent Delegation
-        if task_type == "CODE":
-            await self.base_agent._append_history("user", user_msg, image_data)
-            full_response = ""
-            async for token in self._run_coder_agent_stream(user_msg, engine):
-                full_response += token
+        if task_type == "GENERAL":
+            async for token in self.base_agent.process_message_stream(
+                user_msg, engine=engine, image_data=image_data, approved=approved
+            ):
                 yield token
-            await self.base_agent._append_history("model", full_response)
-            
-        elif task_type == "RESEARCH":
-            await self.base_agent._append_history("user", user_msg, image_data)
-            full_response = ""
-            async for token in self._run_research_agent_stream(user_msg, engine):
-                full_response += token
-                yield token
-            await self.base_agent._append_history("model", full_response)
-            
-        else:
-            async for token in self.base_agent.process_message_stream(user_msg, engine=engine, image_data=image_data, approved=approved):
-                yield token
+            return
 
-    async def _run_coder_agent_stream(self, task: str, engine: str):
-        yield "**[CODER AGENT SPAWNED]**\n"
+        runner = self._run_coder_agent_stream if task_type == "CODE" else self._run_research_agent_stream
+        await self.base_agent._append_history("user", user_msg)
+        full_response = ""
+        async for token in runner(user_msg, engine):
+            full_response += token
+            yield token
+        await self.base_agent._append_history("model", full_response)
+
+    async def _run_coder_agent_stream(self, task: str, engine: str) -> AsyncIterator[str]:
+        yield "**[CODER AGENT]**\n"
         code_prompt = f"Act as an expert software engineer. Write the code to solve this task: {task}"
         code = await self._llm_generate(code_prompt, engine)
         yield code + "\n\n"
-        
-        yield "**[QA AGENT SPAWNED]**\n"
-        review_prompt = f"Act as a QA Reviewer. Review this code for bugs or security flaws, and provide a short summary:\n\n{code}"
-        async for token in self.base_agent.process_message_stream(review_prompt, engine, internal=True):
+
+        yield "**[QA AGENT]**\n"
+        review_prompt = (
+            "Act as a QA reviewer. Review this code for bugs or security flaws, "
+            f"and give a short summary:\n\n{code}"
+        )
+        async for token in self._internal_stream(review_prompt, engine):
             yield token
-            
-    async def _run_research_agent_stream(self, task: str, engine: str):
-        yield "**[RESEARCH AGENT SPAWNED]**\n"
+
+    async def _run_research_agent_stream(self, task: str, engine: str) -> AsyncIterator[str]:
+        yield "**[RESEARCH AGENT]**\n"
         research_prompt = f"Act as an expert researcher. Gather facts and structure a detailed report on: {task}"
-        async for token in self.base_agent.process_message_stream(research_prompt, engine, internal=True):
+        async for token in self._internal_stream(research_prompt, engine):
             yield token

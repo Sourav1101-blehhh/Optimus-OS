@@ -59,6 +59,7 @@ from google.genai import types
 from openai import AsyncOpenAI
 
 from backend.core.plugin_manager import plugin_manager
+from backend.core.routing import is_code_request
 
 load_dotenv()
 logger = logging.getLogger("OptimusAgent")
@@ -68,18 +69,6 @@ _TEXT_MODEL = os.getenv("OLLAMA_TEXT_MODEL", "qwen2.5-coder:7b")
 _VISION_MODEL = os.getenv("OLLAMA_VISION_MODEL", "llava")
 _CODE_MODEL = os.getenv("OLLAMA_CODE_MODEL", "deepseek-coder-v2")
 
-# Shared with the orchestrator so both route code questions the same way.
-_CODE_PATTERN = re.compile(
-    r"\b(code|python|script|debug|compile|javascript|typescript|react|html|css|java|"
-    r"c\+\+|c#|rust|golang|sql|git|bash|powershell|exception|traceback|refactor|"
-    r"algorithm|bug|function|regex)\b",
-    re.IGNORECASE,
-)
-
-
-def is_code_request(text: str) -> bool:
-    """Word-boundary match, so "digital" no longer counts as "git"."""
-    return bool(_CODE_PATTERN.search(text or ""))
 
 _GLOBAL_CHROMA_CLIENT = None
 _GLOBAL_MEMORY_COL = None
@@ -1074,21 +1063,9 @@ If you do not need to use a tool, just respond with normal text. Keep responses 
                     # Sliding-Window Traceback Eviction
                     if current_depth > 1:
                         async with self._history_lock:
-                            # Prune the previous failed tool call block and healing telemetry to prevent context bloat
-                            pruned_history = []
-                            skip_next = False
-                            # Walk backwards to find the LAST healing telemetry
-                            # Actually it's easier to rebuild the list excluding the last telemetry and the preceding model msg
-                            last_telemetry_idx = -1
-                            for i in range(len(self._history_matrix)-1, -1, -1):
-                                if self._history_matrix[i].get("metadata") == "healing_telemetry":
-                                    last_telemetry_idx = i
-                                    # Wait, the current one was just added. We want the PREVIOUS one.
-                                    # But wait, there might be multiple tools. Let's just remove the ones before the current block.
-                                    pass
-                            
-                            # Let's do a simpler targeted removal: find all 'healing_telemetry' and if there are more than 1,
-                            # remove the older ones and their preceding assistant messages.
+                            # Keep only the newest failed-tool report (and drop the model
+                            # message that caused each older one) so retries don't bloat
+                            # the context.
                             telemetry_indices = [i for i, msg in enumerate(self._history_matrix) if msg.get("metadata") == "healing_telemetry"]
                             if len(telemetry_indices) > 1:
                                 to_delete = set()

@@ -17,7 +17,6 @@ import hmac
 import json
 import logging
 import os
-import re
 import sys
 from contextlib import asynccontextmanager
 from typing import Optional
@@ -51,17 +50,16 @@ else:
         pass
 
 import psutil
+# NVIDIA GPU stats are optional (pip install py3nvml).
 try:
     import py3nvml
-    if sys.platform == "win32":
-        import wmi
     try:
         py3nvml.py3nvml.nvmlInit()
-        HAS_GPU_WMI = True if sys.platform == "win32" else False
+        HAS_NVIDIA_GPU = True
     except Exception:
-        HAS_GPU_WMI = False
+        HAS_NVIDIA_GPU = False
 except ImportError:
-    HAS_GPU_WMI = False
+    HAS_NVIDIA_GPU = False
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
@@ -187,7 +185,7 @@ async def lifespan(app: FastAPI):
     except asyncio.CancelledError:
         pass
     
-    if HAS_GPU_WMI:
+    if HAS_NVIDIA_GPU:
         try:
             py3nvml.py3nvml.nvmlShutdown()
         except Exception:
@@ -333,7 +331,6 @@ async def wake_word_listener():
 # ---------------------------------------------------------------------------
 async def hardware_telemetry_loop() -> None:
     logger.info("Telemetry engine started.")
-    w_sys = wmi.WMI() if HAS_GPU_WMI else None
     
     last_net = None
     last_time = None
@@ -367,7 +364,7 @@ async def hardware_telemetry_loop() -> None:
                 }
                 
                 # Extended telemetry if available
-                if HAS_GPU_WMI:
+                if HAS_NVIDIA_GPU:
                     try:
                         handle = await asyncio.to_thread(py3nvml.py3nvml.nvmlDeviceGetHandleByIndex, 0)
                         util = await asyncio.to_thread(py3nvml.py3nvml.nvmlDeviceGetUtilizationRates, handle)
@@ -401,28 +398,7 @@ def get_plugins():
 # ---------------------------------------------------------------------------
 # Upgraded Semantic Router
 # ---------------------------------------------------------------------------
-# Only messages that START with one of these verbs take the fast path, so a
-# question like "how do I start a project" still goes to the LLM.
-_RAW_ROUTING_TABLE: dict[str, str] = {
-    "open":       "app_launcher",
-    "launch":     "app_launcher",
-    "start":      "app_launcher",
-    "volume":     "media_control",
-    "mute":       "media_control",
-    "unmute":     "media_control",
-    "screenshot": "screenshot",
-}
-
-_SEMANTIC_PATTERNS: list[tuple[re.Pattern, str]] = [
-    (re.compile(rf"^\s*(?:please\s+)?{re.escape(kw)}\b", re.IGNORECASE), plugin)
-    for kw, plugin in sorted(_RAW_ROUTING_TABLE.items(), key=lambda kv: len(kv[0]), reverse=True)
-]
-
-def get_semantic_route(text: str) -> Optional[str]:
-    for pattern, plugin_name in _SEMANTIC_PATTERNS:
-        if pattern.search(text):
-            return plugin_name
-    return None
+from backend.core.routing import get_semantic_route  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -478,7 +454,7 @@ async def websocket_endpoint(websocket: WebSocket, token: str = Query(None)) -> 
         return
     except WebSocketDisconnect:
         return
-    except Exception as exc:
+    except Exception:
         try:
             await websocket.close(code=1008, reason="Unauthorized")
         except RuntimeError:
@@ -532,7 +508,7 @@ async def websocket_endpoint(websocket: WebSocket, token: str = Query(None)) -> 
                 payload_dict.pop("approved", None)
                 payload_dict.pop("_approved", None)
                 payload = WebSocketMessage.model_validate(payload_dict)
-            except (json.JSONDecodeError, ValidationError) as exc:
+            except (json.JSONDecodeError, ValidationError):
                 await manager.send_system_message(websocket, "Error: Invalid or malformed JSON frame — ignored.")
                 continue
 
@@ -566,7 +542,7 @@ async def websocket_endpoint(websocket: WebSocket, token: str = Query(None)) -> 
                         await manager.send_state(websocket, "idle")
                         if isinstance(res, str) and res.startswith("SCREENSHOT_BASE64:"):
                             img_b64 = res[len("SCREENSHOT_BASE64:"):]
-                            await manager.safe_send_json(websocket, {"type": "chat", "data": f"[EXECUTED] Screenshot captured."})
+                            await manager.safe_send_json(websocket, {"type": "chat", "data": "[EXECUTED] Screenshot captured."})
                             await agent._append_history("user", "SYSTEM: Screenshot captured. Describe what you see.", f"data:image/png;base64,{img_b64}")
                         else:
                             await manager.safe_send_json(websocket, {"type": "chat", "data": f"[EXECUTED]\n{res}"})

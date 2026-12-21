@@ -3,4 +3,3 @@ kokoro-onnx>=0.3          # neural text-to-speech (needs model/kokoro.onnx + voi
 docker>=7.0               # run code in a Docker sandbox (needs Docker Desktop running)
 pyngrok>=7.0              # public tunnel, only if OPTIMUS_ENABLE_NGROK=true
 py3nvml>=0.2.7            # NVIDIA GPU stats in the telemetry panel
-wmi>=1.5; sys_platform == 'win32'

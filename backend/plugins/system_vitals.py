@@ -4,7 +4,6 @@ Uses asyncio.to_thread to prevent event-loop blocking on psutil blocking calls.
 """
 from __future__ import annotations
 
-import asyncio
 import os
 import platform
 import time

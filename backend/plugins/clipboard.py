@@ -1,4 +1,3 @@
-import subprocess
 
 PLUGIN_METADATA = {
     "name": "clipboard",

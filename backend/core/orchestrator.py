@@ -6,27 +6,12 @@ RESEARCH  → a structured research report
 GENERAL   → the normal tool-using agent loop
 """
 import logging
-import re
 from typing import AsyncIterator, Optional
 
-from backend.core.agent import OptimusAgent, is_code_request
+from backend.core.agent import OptimusAgent
+from backend.core.routing import classify_task
 
 logger = logging.getLogger("OptimusOrchestrator")
-
-# Only explicit research asks get the research flow. Questions like
-# "what is the weather" stay GENERAL so they can use tools and the cache.
-_RESEARCH_PATTERN = re.compile(
-    r"\b(research|investigate|write (?:me )?a report|deep dive|literature review|compare)\b",
-    re.IGNORECASE,
-)
-
-
-def classify_task(text: str) -> str:
-    if is_code_request(text):
-        return "CODE"
-    if _RESEARCH_PATTERN.search(text or ""):
-        return "RESEARCH"
-    return "GENERAL"
 
 
 class AgentOrchestrator:

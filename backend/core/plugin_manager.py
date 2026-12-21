@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import asyncio
 import importlib
-import inspect
 import logging
 import os
 import pkgutil
@@ -32,7 +31,7 @@ from pydantic import ConfigDict
 logger = logging.getLogger("OptimusPluginManager")
 
 
-from pydantic import BaseModel, ValidationError, Field
+from pydantic import Field
 
 # ---------------------------------------------------------------------------
 # Plugin Input Contract — Pydantic v2

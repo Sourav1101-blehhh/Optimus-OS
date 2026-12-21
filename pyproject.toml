@@ -1,0 +1,13 @@
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+extend-exclude = ["frontend", "model"]
+
+[tool.ruff.lint]
+# Pyflakes + pycodestyle errors + bare-except. Widen this over time.
+select = ["F", "E9", "E722"]

@@ -19,12 +19,14 @@ import json
 import logging
 import os
 import queue
-import sys
 import threading
 from typing import AsyncGenerator
 
 import numpy as np
-import sounddevice as sd
+try:
+    import sounddevice as sd
+except (ImportError, OSError):  # OSError: PortAudio missing
+    sd = None
 
 logger = logging.getLogger("OptimusAudio")
 
@@ -34,7 +36,6 @@ WAKE_EVENT_QUEUE = None
 def get_wake_queue() -> asyncio.Queue:
     global WAKE_EVENT_QUEUE
     if WAKE_EVENT_QUEUE is None:
-        loop = asyncio.get_running_loop()
         WAKE_EVENT_QUEUE = asyncio.Queue()
     return WAKE_EVENT_QUEUE
 
@@ -158,6 +159,9 @@ class WakeWordDaemon:
         self._q.put(bytes(indata))
 
     def _daemon_loop(self):
+        if sd is None:
+            logger.warning("sounddevice/PortAudio not available. Wake-word disabled.")
+            return
         if not self._init_vosk():
             return
 

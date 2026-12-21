@@ -64,9 +64,18 @@ def _collect_vitals() -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 # Synchronous execute
 # ---------------------------------------------------------------------------
+# Thresholds for the scheduled health check (see data/cron_jobs.json).
+_ALERT_LIMITS = {"cpu_pct": 90.0, "ram_pct": 90.0, "disk_pct": 95.0}
+
+
 def execute(args: dict | None = None) -> str:
     try:
         v = _collect_vitals()
+        if args and args.get("proactive"):
+            high = [f"{k.split('_')[0].upper()} at {v[k]}%" for k, limit in _ALERT_LIMITS.items() if v[k] >= limit]
+            if high:
+                return "__PROACTIVE_ALERT__:System under load: " + ", ".join(high) + "."
+            return "OK: system vitals within normal limits."
         return (
             f"CPU:      {v['cpu_pct']}% @ {v['cpu_freq_mhz']} MHz  ({v['cpu_cores']} cores)\n"
             f"RAM:      {v['ram_pct']}%  ({v['ram_used_gb']} GB / {v['ram_total_gb']} GB)\n"

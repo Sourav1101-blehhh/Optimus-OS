@@ -86,14 +86,44 @@ logger = logging.getLogger("OptimusCore")
 # ---------------------------------------------------------------------------
 _MASTER_PW_RAW: str = os.getenv("OPTIMUS_MASTER_PASSWORD", "")
 if not _MASTER_PW_RAW or _MASTER_PW_RAW == "CHANGE_ME_IN_PRODUCTION":
-    _MASTER_PW_RAW = secrets.token_urlsafe(32)
-    logger.warning("No secure master password in .env! Generated random one-time token (check console output manually if needed, not logged).")
+    # Starting with a random password nobody can see would lock everyone out,
+    # so fail loudly instead.
+    raise SystemExit(
+        "OPTIMUS_MASTER_PASSWORD is not set. Copy .env.example to .env and "
+        "choose a master password before starting Optimus."
+    )
 
 MASTER_PW_HASH: bytes = hashlib.sha256(_MASTER_PW_RAW.encode("utf-8")).digest()
 logger.info(
     "Security gateway armed. SHA-256 of master password loaded. "
     "Password persists across restarts if set in .env."
 )
+
+# Session tokens handed to the browser after a successful login, so it never
+# has to keep the password (or its hash) around. They live only in memory and
+# are invalidated by a restart.
+_SESSION_TTL_SECONDS = 12 * 3600
+_SESSIONS: dict[str, float] = {}
+
+
+def _issue_session() -> str:
+    import time
+    now = time.time()
+    for tok, exp in list(_SESSIONS.items()):
+        if exp < now:
+            del _SESSIONS[tok]
+    token = "sess_" + secrets.token_urlsafe(32)
+    _SESSIONS[token] = now + _SESSION_TTL_SECONDS
+    return token
+
+
+def _verify_session(token: str) -> bool:
+    import time
+    for known, exp in _SESSIONS.items():
+        if hmac.compare_digest(known, token):
+            return exp > time.time()
+    return False
+
 
 def _verify_password(candidate: str) -> bool:
     if len(candidate) == 64:
@@ -267,7 +297,7 @@ class ConnectionManager:
         await asyncio.gather(*tasks, return_exceptions=True)
 
 manager = ConnectionManager()
-optimus_scheduler.register_broadcast_fn(manager.broadcast)
+optimus_scheduler.register_broadcast_fn(manager.broadcast, lambda: bool(manager.active_connections))
 
 
 # ---------------------------------------------------------------------------
@@ -287,7 +317,14 @@ async def wake_word_listener():
                 logger.info("No active frontend connections detected. Launching Optimus UI.")
                 # Use msedge in app mode since it supports PWAs natively on Windows
                 token = os.environ.get("OPTIMUS_BOOT_TOKEN", "")
-                os.system(f"start msedge --app=http://127.0.0.1:8000/?token={token}")
+                port = os.environ.get("OPTIMUS_PORT", "8000")
+                url = f"http://127.0.0.1:{port}/?token={token}"
+                if sys.platform == "win32":
+                    import subprocess
+                    subprocess.Popen(["cmd", "/c", "start", "", "msedge", f"--app={url}"])
+                else:
+                    import webbrowser
+                    webbrowser.open(url)
         except Exception as e:
             logger.error(f"Wake word listener error: {e}")
 
@@ -364,31 +401,26 @@ def get_plugins():
 # ---------------------------------------------------------------------------
 # Upgraded Semantic Router
 # ---------------------------------------------------------------------------
+# Only messages that START with one of these verbs take the fast path, so a
+# question like "how do I start a project" still goes to the LLM.
 _RAW_ROUTING_TABLE: dict[str, str] = {
-    "open":        "app_launcher",
-    "launch":      "app_launcher",
-    "start":       "app_launcher",
-    "close":       "app_launcher",
-    "volume":      "media_control",
-    "mute":        "media_control",
-    "unmute":      "media_control",
-    "brightness":  "system_vitals",
-    "lock screen": "system_vitals",
-    "sleep":       "system_vitals",
-    "restart":     "system_vitals",
-    "shutdown":    "system_vitals",
-    "screenshot":  "screenshot",
+    "open":       "app_launcher",
+    "launch":     "app_launcher",
+    "start":      "app_launcher",
+    "volume":     "media_control",
+    "mute":       "media_control",
+    "unmute":     "media_control",
+    "screenshot": "screenshot",
 }
 
 _SEMANTIC_PATTERNS: list[tuple[re.Pattern, str]] = [
-    (re.compile(rf"\b{re.escape(kw)}\b", re.IGNORECASE), plugin)
+    (re.compile(rf"^\s*(?:please\s+)?{re.escape(kw)}\b", re.IGNORECASE), plugin)
     for kw, plugin in sorted(_RAW_ROUTING_TABLE.items(), key=lambda kv: len(kv[0]), reverse=True)
 ]
 
 def get_semantic_route(text: str) -> Optional[str]:
-    stripped = text.strip()
     for pattern, plugin_name in _SEMANTIC_PATTERNS:
-        if pattern.search(stripped):
+        if pattern.search(text):
             return plugin_name
     return None
 
@@ -425,10 +457,15 @@ async def websocket_endpoint(websocket: WebSocket, token: str = Query(None)) -> 
             auth_payload = json.loads(raw_auth)
         except json.JSONDecodeError:
             auth_payload = {}
+        session_token = str(auth_payload.get("session", ""))
         candidate_pw = str(auth_payload.get("password", auth_payload.get("token", "")))
 
-        if not _verify_password(candidate_pw):
-            logger.warning("Rejecting WebSocket: Invalid password.")
+        if session_token:
+            authorised = _verify_session(session_token)
+        else:
+            authorised = _verify_password(candidate_pw)
+        if not authorised:
+            logger.warning("Rejecting WebSocket: Invalid password or session.")
             await websocket.close(code=1008, reason="Unauthorized")
             return
 
@@ -451,6 +488,8 @@ async def websocket_endpoint(websocket: WebSocket, token: str = Query(None)) -> 
     agent = await manager.connect(websocket)
     if agent is None:
         return
+    if not session_token:
+        await manager.safe_send_json(websocket, {"type": "session", "data": _issue_session()})
 
     # ── Ollama Preloading Hook ──
     async def preload_ollama():
@@ -458,8 +497,8 @@ async def websocket_endpoint(websocket: WebSocket, token: str = Query(None)) -> 
             import httpx
             async with httpx.AsyncClient() as client:
                 await client.post(
-                    "http://localhost:11434/api/generate",
-                    json={"model": "qwen2.5-coder:7b", "prompt": "", "keep_alive": "10m"},
+                    f"{os.getenv('OLLAMA_API_URL', 'http://127.0.0.1:11434').rstrip('/')}/api/generate",
+                    json={"model": os.getenv("OLLAMA_TEXT_MODEL", "qwen2.5-coder:7b"), "prompt": "", "keep_alive": "10m"},
                     timeout=5.0
                 )
         except Exception:
@@ -577,7 +616,8 @@ async def websocket_endpoint(websocket: WebSocket, token: str = Query(None)) -> 
                                 pkt = json.loads(token_piece)
                                 await manager.safe_send_json(websocket, pkt)
                                 continue
-                            except: pass
+                            except json.JSONDecodeError:
+                                pass
                         await manager.safe_send_text(websocket, token_piece)
                         yield token_piece
 
@@ -592,11 +632,14 @@ async def websocket_endpoint(websocket: WebSocket, token: str = Query(None)) -> 
             await manager.send_state(websocket, "idle")
 
     except WebSocketDisconnect:
+        pass
+    except Exception as exc:
+        logger.error(f"WebSocket session ended with an error: {exc}")
+    finally:
         manager.disconnect(websocket)
 
 # Unify architecture: Serve the static frontend from the FastAPI backend root.
 from fastapi.staticfiles import StaticFiles
-import os
 
-frontend_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), "frontend")
+frontend_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "frontend")
 app.mount("/", StaticFiles(directory=frontend_dir, html=True), name="frontend")

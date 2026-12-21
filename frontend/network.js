@@ -65,20 +65,21 @@ export class NetworkManager extends EventTarget {
      * Initiates the WebSocket connection and stores the token in sessionStorage.
      * This is the only entry point for establishing a connection.
      *
-     * @param {string} token - The master password string (persisted to sessionStorage as a hash)
+     * @param {string} token - Either the master password typed by the user, or a
+     *   server-issued session token ("sess_...") cached from an earlier login.
+     *   The password itself is never stored: only its SHA-256 hash is sent once,
+     *   and the server answers with a session token that dies on restart.
      */
     async connect(token) {
-        if (token.length === 64 && /^[0-9a-f]{64}$/i.test(token)) {
+        if (token.startsWith('sess_')) {
             this.token = token;
         } else {
             const encoder = new TextEncoder();
             const data = encoder.encode(token);
             const hashBuffer = await crypto.subtle.digest('SHA-256', data);
             const hashArray = Array.from(new Uint8Array(hashBuffer));
-            const hashHex = hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
-            this.token = hashHex;
+            this.token = hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
         }
-        sessionStorage.setItem('optimus_session_token', this.token);
         this._intentionalClose = false;
         this._openSocket();
     }
@@ -107,8 +108,9 @@ export class NetworkManager extends EventTarget {
         this.ws.binaryType = 'arraybuffer'; // ensure binary frames are arraybuffers
 
         this.ws.onopen = () => {
-            // The backend expects {"token": "..."}.
-            this.ws.send(JSON.stringify({ token: this.token }));
+            // A cached session token, or the password hash on first login.
+            const auth = this.token.startsWith('sess_') ? { session: this.token } : { token: this.token };
+            this.ws.send(JSON.stringify(auth));
             this._reconnectAttempt = 0; // Reset backoff on successful connection
             this.dispatchEvent(new CustomEvent('status', { detail: 'Connected' }));
 
@@ -186,6 +188,18 @@ export class NetworkManager extends EventTarget {
                         warningDiv.innerText = data.data || "RATE LIMIT EXCEEDED. PLEASE SLOW DOWN.";
                         document.body.appendChild(warningDiv);
                         setTimeout(() => warningDiv.remove(), 4000);
+                        break;
+                    case 'session':
+                        // Swap the password hash for a session token as soon as
+                        // the server issues one, and only cache the session token.
+                        this.token = data.data;
+                        sessionStorage.setItem('optimus_session_token', data.data);
+                        break;
+                    case 'vision_intercept':
+                        this.dispatchEvent(new CustomEvent('vision_intercept', { detail: data.data }));
+                        break;
+                    case 'wake_word_detected':
+                        this.dispatchEvent(new CustomEvent('wake_word', { detail: data.data }));
                         break;
                     case 'log':
                         console.info('[Optimus Backend]', data.data);

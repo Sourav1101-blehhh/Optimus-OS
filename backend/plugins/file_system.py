@@ -27,19 +27,30 @@ PLUGIN_METADATA: dict[str, Any] = {
 # ---------------------------------------------------------------------------
 # Blocking I/O helpers — each wrapped in asyncio.to_thread at call-site
 # ---------------------------------------------------------------------------
-WORKSPACE_ROOT = Path(__file__).resolve().parent.parent.parent
+# The AI may only touch files inside this folder. It is deliberately NOT the
+# repository root, so the assistant can never edit .env, its own code or its
+# plugins. Override with OPTIMUS_WORKSPACE.
+_REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+WORKSPACE_ROOT = Path(os.getenv("OPTIMUS_WORKSPACE", _REPO_ROOT / "workspace")).resolve()
+
+# Actions that change or remove data need an explicit OK in the dashboard.
+_WRITE_ACTIONS = {"write", "append", "delete"}
+
 
 def _enforce_sandbox(filepath: str) -> Path:
-    if filepath.startswith("\\\\") or filepath.startswith("//") or filepath.startswith("\\\\?\\") or filepath.startswith("\\\\.\\"):
-        raise PermissionError(f"Access denied: '{filepath}' contains forbidden UNC or device paths.")
-    p = Path(filepath).resolve()
-    
-    workspace_str = str(WORKSPACE_ROOT).lower()
-    p_str = str(p).lower()
-    
-    if not p_str.startswith(workspace_str):
-        raise PermissionError(f"Access denied: '{filepath}' is outside the workspace sandbox.")
+    if filepath.startswith(("\\\\", "//")):
+        raise PermissionError(f"Access denied: '{filepath}' is a network or device path.")
+    WORKSPACE_ROOT.mkdir(parents=True, exist_ok=True)
+    raw = Path(filepath)
+    # Relative paths are relative to the workspace, not the server's CWD.
+    p = (raw if raw.is_absolute() else WORKSPACE_ROOT / raw).resolve()
+    # is_relative_to compares whole path parts, so a sibling folder such as
+    # "workspace-evil" no longer slips past a plain string-prefix check.
+    if not p.is_relative_to(WORKSPACE_ROOT):
+        raise PermissionError(f"Access denied: '{filepath}' is outside the workspace folder.")
     return p
+
+
 def _read(filepath: str) -> str:
     p = _enforce_sandbox(filepath)
     if not p.exists():
@@ -152,13 +163,15 @@ _ACTION_MAP = {
 async def execute(args: dict | None = None) -> str:
     if not args:
         return "Error: No arguments provided."
-    action = args.get("action", "").strip().lower()
+    action = str(args.get("action", "")).strip().lower()
     if action not in _ACTION_MAP:
         supported = ", ".join(_ACTION_MAP.keys())
         return f"Error: Unknown action '{action}'. Supported: {supported}."
-    # Validate required 'filepath' for non-list actions
-    if action not in ("list",) and not args.get("filepath"):
+    # Validate required 'filepath' for non-list/search actions
+    if action not in ("list", "search") and not args.get("filepath"):
         return "Error: 'filepath' is required."
+    if action in _WRITE_ACTIONS and not bool(args.get("_approved", False)):
+        return f"__APPROVAL_REQUIRED__:file_system {action} '{args.get('filepath')}'"
     try:
         return await asyncio.to_thread(_ACTION_MAP[action], args)
     except PermissionError as exc:

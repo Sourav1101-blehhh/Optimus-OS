@@ -63,7 +63,7 @@ async def execute(args: dict | None = None) -> str:
         return "Error: No 'command' key provided in plugin args."
 
     command  = str(args["command"])
-    approved = bool(args.get("_approved", args.get("approved", False)))
+    approved = bool(args.get("_approved", False))
 
     if not approved:
         return f"__APPROVAL_REQUIRED__:{command}"

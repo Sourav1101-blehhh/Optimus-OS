@@ -30,15 +30,26 @@ async def execute(args: dict = None) -> str:
     if not args or "action" not in args:
         return "Error: Action must be 'read' or 'send'."
         
-    action = args["action"].lower()
-    
+    action = str(args["action"]).lower()
+    approved = bool(args.get("_approved", False))
+
+    # Sending mail speaks for the user, so it always needs an explicit OK
+    # from the dashboard. Reading does not.
+    if action == "send" and not approved:
+        to = args.get("to", "?")
+        subject = args.get("subject", "Message from Optimus")
+        return f"__APPROVAL_REQUIRED__:Send email to {to} (subject: {subject})"
+
     def _run_sync():
         try:
             creds = get_google_credentials()
             service = build('gmail', 'v1', credentials=creds)
             
             if action == "read":
-                limit = args.get("limit", 5)
+                try:
+                    limit = max(1, min(int(args.get("limit", 5)), 25))
+                except (TypeError, ValueError):
+                    limit = 5
                 results = service.users().messages().list(userId='me', labelIds=['UNREAD', 'INBOX'], maxResults=limit).execute()
                 messages = results.get('messages', [])
                 

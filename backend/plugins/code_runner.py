@@ -1,5 +1,4 @@
 import subprocess
-import tempfile
 import os
 import sys
 
@@ -13,34 +12,31 @@ PLUGIN_METADATA = {
 }
 
 # ---------------------------------------------------------------------------
-# AST Static Analysis Gate (DRY RUN MODE)
+# AST static check (used only when no Docker sandbox is available)
 # ---------------------------------------------------------------------------
+# This is a best-effort filter, not a real sandbox: the approval dialog is the
+# real gate, and Docker is the real isolation. It blocks the obvious ways to
+# touch the file system, network or interpreter internals while still letting
+# normal scripts (including your own functions and classes) run.
 import ast
 import logging
 
 logger = logging.getLogger(__name__)
 
-# Strict allowlist of safe modules
-_ALLOWED_MODULES = {"math", "datetime", "json", "re", "random", "itertools", "collections", "time", "uuid", "hashlib"}
-_ALLOWED_BUILTINS = {"print", "len", "range", "int", "float", "str", "list", "dict", "set", "tuple", "bool", "sum", "min", "max", "abs", "round", "enumerate", "zip", "map", "filter", "any", "all", "type", "isinstance", "issubclass", "getattr", "hasattr", "open", "Exception", "ValueError", "TypeError", "KeyError", "IndexError", "sorted", "reversed"}
-_ALLOWED_NODES = {
-    ast.Module, ast.Expr, ast.Call, ast.Name, ast.Load, ast.Store, ast.Assign,
-    ast.Constant, ast.BinOp, ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv,
-    ast.Mod, ast.Pow, ast.UnaryOp, ast.UAdd, ast.USub, ast.Not, ast.Invert,
-    ast.BoolOp, ast.And, ast.Or, ast.Compare, ast.Eq, ast.NotEq, ast.Lt, ast.LtE,
-    ast.Gt, ast.GtE, ast.Is, ast.IsNot, ast.In, ast.NotIn, ast.If, ast.For,
-    ast.While, ast.Break, ast.Continue, ast.Pass, ast.FunctionDef, ast.Return,
-    ast.arguments, ast.arg, ast.Dict, ast.List, ast.Set, ast.Tuple, ast.Subscript,
-    ast.Index, ast.Slice, ast.ExtSlice, ast.ListComp, ast.SetComp, ast.DictComp,
-    ast.GeneratorExp, ast.comprehension, ast.keyword, ast.Attribute,
-    ast.Import, ast.ImportFrom, ast.alias, ast.ClassDef, ast.FormattedValue,
-    ast.JoinedStr, ast.Try, ast.ExceptHandler, ast.Raise, ast.Assert, ast.IfExp,
-    ast.Del, ast.With, ast.withitem, ast.Yield, ast.YieldFrom, ast.Global,
-    ast.Nonlocal, ast.Await, ast.AsyncFunctionDef, ast.AsyncFor, ast.AsyncWith
+_ALLOWED_MODULES = {
+    "math", "cmath", "statistics", "decimal", "fractions", "datetime", "json", "re",
+    "random", "itertools", "functools", "collections", "time", "uuid", "hashlib",
+    "string", "textwrap", "heapq", "bisect", "dataclasses", "typing", "enum",
 }
+_BLOCKED_CALLS = {
+    "eval", "exec", "compile", "open", "__import__", "getattr", "setattr", "delattr",
+    "globals", "locals", "vars", "input", "breakpoint", "memoryview", "help",
+}
+_BLOCKED_NODES = (ast.Global, ast.Nonlocal)
+
 
 def _static_scan(code: str) -> list[str]:
-    """Returns list of violation strings. In dry run mode, just logs them."""
+    """Returns a list of violation strings (empty means the code may run)."""
     violations = []
     try:
         tree = ast.parse(code)
@@ -49,39 +45,21 @@ def _static_scan(code: str) -> list[str]:
         return violations
     
     for node in ast.walk(tree):
-        # 1. Check Node Type
-        if type(node) not in _ALLOWED_NODES:
-            violations.append(f"Blocked AST Node: {type(node).__name__}")
-            continue
-
-        # 2. Check Imports
-        if isinstance(node, (ast.Import, ast.ImportFrom)):
-            if isinstance(node, ast.ImportFrom) and node.module:
-                module_name = node.module.split(".")[0]
-                if module_name not in _ALLOWED_MODULES:
-                    violations.append(f"Blocked import: '{module_name}'")
-            for alias in node.names:
-                name = alias.name.split(".")[0]
-                if name not in _ALLOWED_MODULES:
-                    violations.append(f"Blocked import: '{name}'")
-                    
-        # 3. Check Function Calls
-        elif isinstance(node, ast.Call):
-            func = node.func
-            if isinstance(func, ast.Name):
-                if func.id not in _ALLOWED_BUILTINS and not func.id.startswith("_"):
-                    # We can't definitively know if it's a builtin or user-defined function just from AST without scope analysis,
-                    # but for a strict sandbox we could block unknown names. 
-                    # For dry run, we'll log it.
-                    violations.append(f"Potentially blocked call: '{func.id}()'")
-            elif isinstance(func, ast.Attribute):
-                if func.attr.startswith("__"):
-                    violations.append(f"Blocked dunder call: '{func.attr}()'")
-                    
-        # 4. Check Attribute Access (block __class__, __subclasses__, etc.)
-        elif isinstance(node, ast.Attribute):
-            if node.attr.startswith("__"):
-                violations.append(f"Blocked dunder attribute: '{node.attr}'")
+        if isinstance(node, _BLOCKED_NODES):
+            violations.append(f"Blocked statement: {type(node).__name__}")
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            names = [node.module] if isinstance(node, ast.ImportFrom) and node.module else []
+            names += [alias.name for alias in node.names] if isinstance(node, ast.Import) else []
+            for name in names:
+                if name.split(".")[0] not in _ALLOWED_MODULES:
+                    violations.append(f"Blocked import: '{name.split('.')[0]}'")
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            if node.func.id in _BLOCKED_CALLS:
+                violations.append(f"Blocked call: '{node.func.id}()'")
+        elif isinstance(node, ast.Attribute) and node.attr.startswith("__"):
+            violations.append(f"Blocked dunder attribute: '{node.attr}'")
+        elif isinstance(node, ast.Name) and node.id.startswith("__") and node.id != "__name__":
+            violations.append(f"Blocked dunder name: '{node.id}'")
 
     if violations:
         logger.warning(f"code_runner.py blocking execution due to: {', '.join(violations)}")
@@ -97,7 +75,7 @@ async def execute(args: dict = None) -> str:
         timeout = min(int(args.get("timeout", 10)), 60)
     except (ValueError, TypeError):
         timeout = 10
-    approved = bool(args.get("approved", False) or args.get("_approved", False))
+    approved = bool(args.get("_approved", False))
 
     # ── Gate: require explicit frontend approval ───────────────────────────
     if not approved:
@@ -107,7 +85,7 @@ async def execute(args: dict = None) -> str:
     try:
         from backend.plugins.docker_runner import sandbox_runner
         if sandbox_runner.available:
-            return await sandbox_runner.execute_code(code)
+            return await sandbox_runner.execute_code(code, timeout=timeout)
     except Exception as e:
         logger.warning(f"Docker sandbox failed, falling back to AST: {e}")
 
@@ -115,7 +93,10 @@ async def execute(args: dict = None) -> str:
     violations = _static_scan(code)
     if violations:
         v_list = ", ".join(violations)
-        return f"__UNSAFE_CODE__:Blocked by static analysis: {v_list}"
+        return (
+            f"Error: Blocked by the safety check (no Docker sandbox available): {v_list}. "
+            "Install and start Docker to run unrestricted code in an isolated container."
+        )
 
     import uuid
     workspace = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "scratch"))
